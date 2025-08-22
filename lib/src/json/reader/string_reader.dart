@@ -16,6 +16,10 @@ import "../sink/sink.dart";
 import "reader.dart";
 import "util.dart";
 
+import 'dart:_internal';
+import 'dart:_string';
+import 'dart:_wasm';
+
 /// A non-validating string-based [JsonReader].
 final class JsonStringReader implements JsonReader<StringSlice> {
   /// The source string being read.
@@ -321,27 +325,45 @@ final class JsonStringReader implements JsonReader<StringSlice> {
 
   String _scanString() {
     assert(_source.codeUnitAt(_index) == $quot);
-    _index++;
-    StringBuffer? buffer;
-    var start = _index;
-    while (_index < _source.length) {
-      var char = _source.codeUnitAt(_index++);
+    var index = _index + 1;
+    JSStringImpl? buffer;
+    final JSStringImpl source = unsafeCast<JSStringImpl>(_source);
+    final int sourceLength = source.length;
+    var start = index;
+    while (index < sourceLength) {
+      var char = source.codeUnitAtUnchecked(index++);
       if (char == $quot) {
-        var slice = _source.substring(start, _index - 1);
-        if (buffer == null) return slice;
-        return (buffer..write(slice)).toString();
+        var slice = source.substringUnchecked(start, index - 1);
+        if (buffer == null) {
+          _index = index;
+          return slice;
+        }
+        _index = index;
+        return buffer + slice;
       }
       if (char == $backslash) {
-        var buf = (buffer ??= StringBuffer());
-        buf.write(_source.substring(start, _index - 1));
-        if (_index < _source.length) {
-          char = _source.codeUnitAt(_index++);
-          start = _scanEscape(buf, char);
+        final JSStringImpl sub = unsafeCast<JSStringImpl>(
+            source.substringUnchecked(start, index - 1));
+        if (buffer == null) {
+          buffer = sub;
         } else {
+          buffer = unsafeCast<JSStringImpl>(buffer + sub);
+        }
+        if (index < sourceLength) {
+          char = source.codeUnitAtUnchecked(index++);
+          _index = index;
+          StringBuffer escapeBuffer = StringBuffer();
+          start = _scanEscape(escapeBuffer, char);
+          buffer = unsafeCast<JSStringImpl>(
+              buffer! + unsafeCast<JSStringImpl>(escapeBuffer.toString()));
+          index = _index;
+        } else {
+          _index = index;
           throw _error("Invalid escape");
         }
       }
     }
+    _index = index;
     throw _error("Unterminated string");
   }
 
@@ -486,6 +508,9 @@ final class JsonStringReader implements JsonReader<StringSlice> {
   double? tryDouble() => _scanNumber(true, false) as dynamic;
 
   num? _scanNumber(bool asDouble, bool throws) {
+    final JSStringImpl source = unsafeCast<JSStringImpl>(_source);
+    final int sourceLength = source.length;
+
     var char = _nextNonWhitespaceChar();
     var start = _index;
     var index = start + 1;
@@ -493,8 +518,8 @@ final class JsonStringReader implements JsonReader<StringSlice> {
     if (char == $minus || char == $plus) {
       start = index;
       sign = 0x2c - char; // -1 if '-', +1 if '+'
-      if (index < _source.length) {
-        char = _source.codeUnitAt(index++);
+      if (index < source.length) {
+        char = source.codeUnitAtUnchecked(index++);
       } else {
         if (!throws) return null;
         throw _error("Not an number", index);
@@ -506,8 +531,8 @@ final class JsonStringReader implements JsonReader<StringSlice> {
       throw _error("Not an number", index - 1);
     }
     var isInt = !asDouble;
-    while (index < _source.length) {
-      char = _source.codeUnitAt(index);
+    while (index < sourceLength) {
+      char = source.codeUnitAtUnchecked(index);
       var digit = char ^ $0;
       if (isInt && digit <= 9) {
         result = result * 10 + digit;
@@ -527,7 +552,7 @@ final class JsonStringReader implements JsonReader<StringSlice> {
       _index = index;
       return sign >= 0 ? result : -result;
     }
-    var slice = _source.substring(start, index);
+    var slice = source.substringUnchecked(start, index);
     var doubleResult = 0.0;
     if (throws) {
       try {
@@ -535,7 +560,7 @@ final class JsonStringReader implements JsonReader<StringSlice> {
       } on FormatException catch (e) {
         var offset = e.offset;
         throw FormatException(
-            "Not a number", _source, offset == null ? null : start + offset);
+            "Not a number", source, offset == null ? null : start + offset);
       }
     } else {
       var result = double.tryParse(slice);
@@ -547,8 +572,10 @@ final class JsonStringReader implements JsonReader<StringSlice> {
   }
 
   int _nextNonWhitespaceChar() {
-    while (_index < _source.length) {
-      var char = _source.codeUnitAt(_index);
+    final JSStringImpl source = unsafeCast<JSStringImpl>(_source);
+    final int sourceLength = source.length;
+    while (_index < sourceLength) {
+      var char = source.codeUnitAtUnchecked(_index);
       if (char <= 0x20) {
         assert(isWhitespace(char), throw _error("Not valid character"));
         _index++;
